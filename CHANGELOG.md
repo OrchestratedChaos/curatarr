@@ -18,7 +18,7 @@ All notable changes to Curatarr will be documented in this file.
 
 ### Fixed
 
-- **Sonarr export never added any shows (#393).** Recommended shows carry only a TMDB ID, and the export skipped every show without a TVDB ID. The TVDB ID is now looked up from TMDB at export time and remembered in `cache/tvdb_id_map.json`, so shows already in your recommendation cache work without a rebuild. A show with no TVDB ID is skipped with a log line. The monitor option from your settings is now passed to Sonarr (before, new shows arrived unmonitored), and a monitored library with no option set uses `all`. The Connections page saves the search setting as `search_missing`; the export now reads that and the older `search_for_series`.
+- **Sonarr export never added any shows (#393).** Recommended shows carry only a TMDB ID, and the export skipped every show without a TVDB ID. The TVDB ID is now looked up from TMDB at export time and remembered in `cache/tvdb_id_map.json`, so shows already in your recommendation cache work without a rebuild. A show with no TVDB ID is skipped with a log line. The monitor option from your settings is now passed to Sonarr (before, new shows arrived unmonitored), and a monitored library with no option set, or with the `none` that older versions of the Connections page saved by default, uses `all`. The Connections page saves the search setting as `search_missing`; the export now reads that and the older `search_for_series`.
 - **MDBList export crashed on the first run (#394).** Clearing a list assumed MDBList returns a plain list of items, but it returns movies and shows in separate sections with paging. The export now reads both sections and every page, and the added-item counts in the log show real numbers.
 
 ## [2.22.0] - 2026-08-21
