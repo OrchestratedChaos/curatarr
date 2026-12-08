@@ -1960,3 +1960,36 @@ class TestKnownRootConfigKeysCoverThePublishedExamples:
         sanctioned = set(CORE_SECTIONS) | set(TUNING_SECTIONS) | set(FEATURE_MODULES)
         missing = sanctioned - KNOWN_ROOT_CONFIG_KEYS
         assert not missing, f"sections migrate_config.py preserves but KNOWN_ROOT_CONFIG_KEYS omits: {missing}"
+
+
+class TestSonarrSearchAndMonitorOptionAliases:
+    """#393: the Connections page saves Sonarr's search flag as
+    search_missing; hand-written configs use search_for_series."""
+
+    TV_LIBRARY = {"media_type": "tv", "arr": {}}
+
+    def test_search_missing_key_is_honoured(self):
+        config = {"sonarr": {"search_missing": True}}
+        assert get_effective_arr_config(config, self.TV_LIBRARY)["search"] is True
+
+    def test_search_for_series_key_still_honoured(self):
+        config = {"sonarr": {"search_for_series": True}}
+        assert get_effective_arr_config(config, self.TV_LIBRARY)["search"] is True
+
+    def test_search_missing_wins_when_both_present(self):
+        # The UI only ever writes search_missing, so it is the one the user last saved
+        config = {"sonarr": {"search_missing": False, "search_for_series": True}}
+        assert get_effective_arr_config(config, self.TV_LIBRARY)["search"] is False
+
+    def test_search_defaults_false(self):
+        assert get_effective_arr_config({"sonarr": {}}, self.TV_LIBRARY)["search"] is False
+
+    def test_radarr_search_for_movie_unchanged(self):
+        config = {"radarr": {"search_for_movie": True}}
+        assert get_effective_arr_config(config, {"media_type": "movie", "arr": {}})["search"] is True
+
+    def test_monitor_option_global_and_library_override(self):
+        config = {"sonarr": {"monitor_option": "future"}}
+        assert get_effective_arr_config(config, self.TV_LIBRARY)["monitor_option"] == "future"
+        override = {"media_type": "tv", "arr": {"monitor_option": "missing"}}
+        assert get_effective_arr_config(config, override)["monitor_option"] == "missing"

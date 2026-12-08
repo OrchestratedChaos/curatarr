@@ -1176,12 +1176,20 @@ _ARR_FIELD_ALIASES = {
     MEDIA_TYPE_TV: {"search": "search_for_series"},
 }
 
+# Other spellings of a legacy global field that the config may carry, tried
+# BEFORE the primary name above. The Connections page saves Sonarr's search
+# flag as search_missing, while hand-written sonarr.yml files use
+# search_for_series; both must keep working, so neither key is renamed.
+_ARR_FIELD_ALT_ALIASES = {
+    MEDIA_TYPE_TV: {"search": ["search_missing"]},
+}
+
 # Per-library routing fields eligible for field-level fallback to the global
 # radarr/sonarr block, by media type. minimum_availability is movie-only,
 # series_type is tv-only.
 _ARR_ROUTING_FIELDS = {
     MEDIA_TYPE_MOVIE: ["root_folder", "quality_profile", "tag", "monitor", "search", "minimum_availability"],
-    MEDIA_TYPE_TV: ["root_folder", "quality_profile", "tag", "monitor", "search", "series_type"],
+    MEDIA_TYPE_TV: ["root_folder", "quality_profile", "tag", "monitor", "search", "series_type", "monitor_option"],
 }
 
 # *arr instance/connection fields - overridable per-library via arr.instance
@@ -1333,6 +1341,7 @@ def get_effective_arr_config(config: Dict, library: Dict) -> Dict:
     library_arr = library.get("arr") or {}
     instance = library_arr.get("instance") or {}
     aliases = _ARR_FIELD_ALIASES.get(media_type, {})
+    alt_aliases = _ARR_FIELD_ALT_ALIASES.get(media_type, {})
 
     effective = {}
 
@@ -1347,8 +1356,12 @@ def get_effective_arr_config(config: Dict, library: Dict) -> Dict:
 
     # Routing fields: global (legacy field name) -> library.arr (unified name)
     for field in _ARR_ROUTING_FIELDS.get(media_type, []):
-        global_field = aliases.get(field, field)
-        value = global_arr.get(global_field, _ARR_FIELD_DEFAULTS.get(field))
+        value = _ARR_FIELD_DEFAULTS.get(field)
+        spellings = [*alt_aliases.get(field, []), aliases.get(field, field)]
+        for global_field in spellings:
+            if global_field in global_arr:
+                value = global_arr[global_field]
+                break
         if field in library_arr:
             value = library_arr[field]
         effective[field] = value

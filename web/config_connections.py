@@ -264,8 +264,17 @@ def _connections_view(data: Dict[str, CommentedMap], overrides: Optional[Dict] =
             "series_type": pick("sonarr", "series_type", sonarr.get("series_type", "standard")),
             "season_folder": pick("sonarr", "season_folder", bool(sonarr.get("season_folder", True))),
             "monitor": pick("sonarr", "monitor", bool(sonarr.get("monitor", False))),
-            "monitor_option": pick("sonarr", "monitor_option", sonarr.get("monitor_option", "none")),
-            "search_missing": pick("sonarr", "search_missing", bool(sonarr.get("search_missing", False))),
+            # An unset option on a monitored series reads as "all" (see
+            # external_sync.resolve_monitor_option); "none" would unmonitor it.
+            "monitor_option": pick(
+                "sonarr", "monitor_option", sonarr.get("monitor_option", "all" if sonarr.get("monitor") else "none")
+            ),
+            # Older/hand-written configs spell this search_for_series.
+            "search_missing": pick(
+                "sonarr",
+                "search_missing",
+                bool(sonarr.get("search_missing", sonarr.get("search_for_series", False))),
+            ),
         },
         "radarr": {
             "enabled": pick("radarr", "enabled", bool(radarr.get("enabled", False))),

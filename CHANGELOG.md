@@ -2,7 +2,7 @@
 
 All notable changes to Curatarr will be documented in this file.
 
-## [2.23.0] - 2026-08-24
+## [2.23.0] - 2026-12-07
 
 ### Added
 
@@ -15,6 +15,11 @@ All notable changes to Curatarr will be documented in this file.
   Each credit contributes `weight = credit.weight * recency_decay(ended_at)` through the exact same `process_counters_from_cache()` counters path (and the same `negative_signals.bad_ratings.cap_penalty` clamp) every other watched item goes through - deliberately never the rating/rewatch multipliers real Plex/Tautulli history gets, since a live-TV credit carries no star rating and rewatch is already implicit in getting a second credit. A `sampled` credit's negative weight (-0.3) produces a genuine negative counter contribution, capped the same way a low Plex rating already is. `program_key` (the credit's Plex ratingKey) resolves to library metadata via `plex.fetchItem()` - an episode resolves to its show's `grandparentRatingKey` so genres/actors/keywords land in the same per-show counters normal TV history uses. Deduplicated against this run's own Plex/Tautulli-derived watched-ID set (same item, already counted at full weight) before ever calling `plex.fetchItem()`.
 
   A credit at or above `curacast.exclude_at_weight` (default 0.8 = "substantial" and up, i.e. >=70% of the program seen - the completion bar Netflix used for its own "viewer" definition before 2019) also marks its resolved id as watched for recommendation exclusion, not just as a scoring signal - the whole point of the feature: a movie or show finished on live TV must stop being recommended back, exactly like real Plex/Tautulli history already does. A credit below that threshold (`partial`/`tasted`/`sampled`) never excludes; they bailed early and the item stays recommendable. For TV this marks the entire SHOW watched (an episode credit resolves to its `grandparentRatingKey`), matching the granularity `fetch_plex_watch_history_shows()` already uses for one normally-watched episode - curatarr's watched-id tracking for TV has always been show-level, never per-episode. This mutates `movie.py`'s/`tv.py`'s actual `self.watched_ids` (traced: the local `watched_ids` variable those methods build from history is already value-copied into `self.watched_ids` before curacast integration runs, so the exclusion write goes to `self.watched_ids` directly - the same set object `get_recommendations()`'s exclusion checks and `_save_watched_cache()` both consult - not to a local snapshot nothing downstream would ever see again).
+
+### Fixed
+
+- **Sonarr export never added any shows (#393).** Recommended shows carry only a TMDB ID, and the export skipped every show without a TVDB ID. The TVDB ID is now looked up from TMDB at export time and remembered in `cache/tvdb_id_map.json`, so shows already in your recommendation cache work without a rebuild. A show with no TVDB ID is skipped with a log line. The monitor option from your settings is now passed to Sonarr (before, new shows arrived unmonitored), and a monitored library with no option set uses `all`. The Connections page saves the search setting as `search_missing`; the export now reads that and the older `search_for_series`.
+- **MDBList export crashed on the first run (#394).** Clearing a list assumed MDBList returns a plain list of items, but it returns movies and shows in separate sections with paging. The export now reads both sections and every page, and the added-item counts in the log show real numbers.
 
 ## [2.22.0] - 2026-08-21
 
