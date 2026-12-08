@@ -83,7 +83,7 @@ class TestGet:
     @staticmethod
     def _sonarr_page(c, root, sonarr):
         with open(module_path(root, "sonarr"), "w", encoding="utf-8") as f:
-            yaml.safe_dump({"sonarr": sonarr}, f)
+            yaml.safe_dump(sonarr, f)
         resp = c.get("/config/connections")
         assert resp.status_code == 200
         return resp.data
