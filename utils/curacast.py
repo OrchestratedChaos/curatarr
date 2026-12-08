@@ -20,12 +20,10 @@ Curacast API client for Curatarr.
 Optional integration: consumes curacast's graded watch-credit feed
 (`GET /api/analytics/watch-credits`) as a supplemental history source for
 live-TV viewing. curacast (a sibling product) plays a Plex library back
-through simulated TV channels and marks watched items via Plex's
-`/:/scrobble` endpoint - that bumps viewCount/lastViewedAt but creates NO
-row in `/status/sessions/history/all` (verified against a live server:
-14/14 real scrobbles bumped viewCount, 0/14 produced a history row), so
-live-TV viewing is otherwise invisible to Curatarr's default profile
-path (see utils/plex.py's fetch_plex_watch_history_movies/shows).
+through simulated TV channels. Viewing there does not appear in Plex's
+watch history (`/status/sessions/history/all`), so live-TV viewing is
+otherwise invisible to Curatarr's default profile path (see
+utils/plex.py's fetch_plex_watch_history_movies/shows).
 
 Disabled by default. Never raises out of the high-level get_watch_credits()/
 apply_watch_credits() helpers below - if curacast is disabled, unreachable,
@@ -89,11 +87,8 @@ class CuracastClient(BaseAPIClient):
     """
     curacast analytics API client.
 
-    Authenticated via the `x-api-key` header - curacast applies its
-    ApiAuth middleware to every `/api/*` route
-    (~/dev/curacast/src/boot/routes.js:157-161's `app.use('/api', ...
-    auth.middleware())`), which checks `req.headers['x-api-key']`
-    (~/dev/curacast/src/middleware/api-auth.js:214).
+    Authenticated with the user's Curacast API key in the `x-api-key`
+    header; every `/api/*` route requires it.
     """
 
     api_name = "Curacast"

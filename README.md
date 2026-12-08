@@ -437,11 +437,9 @@ Curatarr silently falls back to Plex-only history.
 
 ### Curacast Integration (Optional)
 
-curacast (a sibling product) plays a Plex library back through simulated live TV channels and
-marks watched items via Plex's own `/:/scrobble` endpoint - that bumps
-`viewCount` but never creates a `/status/sessions/history/all` row, so
-live-TV viewing is otherwise invisible to Curatarr's watch-history-based
-profile. This pulls curacast's own graded watch-credit feed instead,
+curacast (a sibling product) plays a Plex library back through simulated live TV channels.
+Viewing there does not appear in Plex's watch history, so live-TV viewing
+is otherwise invisible to Curatarr's watch-history-based profile. This pulls curacast's own graded watch-credit feed instead,
 weighted by tier (`sampled`/`tasted`/`partial`/`substantial`/`complete`)
 and recency, the same way Plex/Tautulli history is - but never a star
 rating or rewatch multiplier, since a live-TV credit carries neither. A

@@ -195,9 +195,8 @@ tautulli:
 
 # Optional: curacast live-TV watch-credit integration
 # curacast (a sibling product) plays a Plex library back through simulated
-# TV channels and marks watched items via Plex's own /:/scrobble endpoint -
-# that bumps viewCount but never creates a /status/sessions/history/all
-# row, so live-TV viewing is otherwise invisible to Curatarr's profile.
+# TV channels. Viewing there does not appear in Plex's watch history, so
+# live-TV viewing is otherwise invisible to Curatarr's profile.
 # Supplements the profile with curacast's own graded watch-credit feed,
 # weighted by tier (sampled/tasted/partial/substantial/complete) and
 # recency, the same way Plex/Tautulli history is. Disabled by default; if
