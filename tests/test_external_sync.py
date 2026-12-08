@@ -2703,6 +2703,33 @@ class TestSonarrExportResolvesTvdbIds:
 
     @patch("recommenders.external_sync.create_sonarr_client_from")
     @patch("recommenders.external_sync.create_sonarr_client")
+    def test_monitor_true_with_stored_none_sends_all(self, mock_create, mock_create_from, tmp_path):
+        """Pre-2.23.0 Connections pages saved monitor_option: none by default."""
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        config = _tv_config(tmp_path, monitor=True, monitor_option="none")
+
+        export_to_sonarr(config, _users_with_shows([{"title": "X", "tvdb_id": 5}]), "tmdb-key")
+
+        kwargs = client.add_series.call_args[1]
+        assert kwargs["monitored"] is True
+        assert kwargs["monitor_option"] == "all"
+
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_monitor_true_keeps_an_explicit_option(self, mock_create, mock_create_from, tmp_path):
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        config = _tv_config(tmp_path, monitor=True, monitor_option="future")
+
+        export_to_sonarr(config, _users_with_shows([{"title": "X", "tvdb_id": 5}]), "tmdb-key")
+
+        assert client.add_series.call_args[1]["monitor_option"] == "future"
+
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
     def test_monitor_false_sends_none(self, mock_create, mock_create_from, tmp_path):
         client = _mock_sonarr_client()
         mock_create.return_value = client

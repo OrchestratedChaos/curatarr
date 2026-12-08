@@ -206,13 +206,18 @@ def resolve_show_tvdb_ids(shows: List[Dict], tmdb_api_key: str, cache_dir: str) 
 def resolve_monitor_option(monitored: bool, monitor_option: Optional[str]) -> str:
     """Sonarr addOptions.monitor value for a new series.
 
-    Sonarr reads "none" as "unmonitor the series and every episode", so an
-    unset option on a monitored library must mean "all", not "none". A series
-    the user chose not to monitor gets "none" whatever the option says.
+    Sonarr reads "none" as "unmonitor the series and every episode", so a
+    monitored library never sends it: an unset option, or a stored "none",
+    means "all". Before 2.23.0 the Connections page saved "none" as its
+    default on every save, so most existing configs carry it without anyone
+    having chosen it. A series the user chose not to monitor gets "none"
+    whatever the option says.
     """
     if not monitored:
         return "none"
-    return monitor_option or "all"
+    if not monitor_option or monitor_option == "none":
+        return "all"
+    return monitor_option
 
 
 def _mdblist_added(result: Any, media: str) -> int:
