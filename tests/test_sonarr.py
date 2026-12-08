@@ -377,7 +377,11 @@ class TestSonarrClientTvdbLookups:
 
     @patch.object(SonarrClient, "get_series")
     def test_exists_by_tvdb(self, mock_get_series):
-        mock_get_series.return_value = [{"id": 1, "tvdbId": 371980, "imdbId": "tt11280740"}, {"id": 2}]
+        mock_get_series.return_value = [
+            {"id": 1, "tvdbId": 371980, "imdbId": "tt11280740"},
+            {"id": 2},
+            {"id": 3, "imdbId": "tt0000003"},  # no tvdbId: must not count or crash
+        ]
 
         client = SonarrClient("http://localhost:8989", "key")
 
