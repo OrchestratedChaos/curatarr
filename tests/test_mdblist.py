@@ -636,9 +636,7 @@ class TestClearListRealResponseShape:
 
     @patch("utils.api_client.requests.request")
     def test_stops_when_has_more_but_page_is_empty(self, mock_request):
-        mock_request.return_value = _json_response(
-            {"movies": [], "shows": [], "pagination": {"has_more": True}}
-        )
+        mock_request.return_value = _json_response({"movies": [], "shows": [], "pagination": {"has_more": True}})
 
         assert MDBListClient("key").clear_list(7) is True
         assert mock_request.call_count == 1

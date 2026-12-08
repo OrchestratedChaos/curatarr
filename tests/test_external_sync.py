@@ -971,6 +971,67 @@ class TestExportToMdblist:
 
         mock_create.assert_called_once()
 
+    @patch("utils.api_client.requests.request")
+    def test_combined_export_with_replace_existing_on_a_new_list(self, mock_request, capsys):
+        """#394 end to end: a just-created list is cleared (GET returns the
+        real dict shape) before the items are added; the export must not
+        crash and must report the real added count."""
+        posts = []
+
+        def fake_request(method, url, json=None, params=None, **kwargs):
+            response = Mock()
+            response.headers = {}
+            response.iter_content = Mock(return_value=[])
+            response.status_code = 200
+            if url.endswith("/lists/user"):
+                body = []
+            elif url.endswith("/lists/user/add"):
+                body = {"id": 9, "slug": "curatarr-movies", "url": "https://mdblist.com/x"}
+            elif method == "GET" and url.endswith("/lists/9/items"):
+                body = {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                    "pagination": {"offset": 0, "limit": 1000, "total": 0, "has_more": False},
+                }
+            else:
+                posts.append((url, json))
+                body = {
+                    "added": {"movies": 2, "shows": 0},
+                    "existing": {"movies": 0, "shows": 0},
+                    "not_found": {"movies": 0, "shows": 0},
+                }
+            response.json.return_value = body
+            return response
+
+        mock_request.side_effect = fake_request
+        config = {
+            "mdblist": {
+                "enabled": True,
+                "auto_sync": True,
+                "api_key": "real-key",
+                "user_mode": "combined",
+                "replace_existing": True,
+            }
+        }
+        users = [
+            {
+                "username": "jason",
+                "display_name": "Jason",
+                "movies_categorized": {"acquire": [{"tmdb_id": 603}, {"tmdb_id": 11}]},
+                "shows_categorized": {},
+            }
+        ]
+
+        export_to_mdblist(config, users, "tmdb-key")
+
+        assert [(u.rsplit("/lists/", 1)[1], body) for u, body in posts] == [
+            ("9/items/add", {"movies": [{"tmdb": 603}, {"tmdb": 11}]})
+        ]
+        out = capsys.readouterr().out
+        assert "Combined: 2 movies -> MDBList" in out
+
 
 class TestExportToSimkl:
     """Tests for export_to_simkl function"""
@@ -2661,6 +2722,7 @@ class TestSonarrExportResolvesTvdbIds:
         client = _mock_sonarr_client()
         mock_create.return_value = client
         mock_create_from.return_value = client
+
         # 1: TMDB 404, 2: tvdb_id null, 3: network error, 4: resolves
         def fake_get(url, params=None, timeout=None):
             if "/tv/3/" in url:
