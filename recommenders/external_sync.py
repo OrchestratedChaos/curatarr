@@ -689,12 +689,12 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
             failed = 0
 
             for tvdb_id in all_show_tvdb_ids:
-                if arr_client.series_exists(tvdb_id):
+                if arr_client.series_exists_by_tvdb(tvdb_id):
                     skipped += 1
                     continue
 
                 # Look up series
-                series_data = arr_client.lookup_series(tvdb_id)
+                series_data = arr_client.lookup_series_by_tvdb(tvdb_id)
                 if not series_data:
                     logger.debug(f"Could not find series for TVDB ID: {tvdb_id}")
                     failed += 1
@@ -747,12 +747,12 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
             failed = 0
 
             for tvdb_id in show_tvdb_ids:
-                if arr_client.series_exists(tvdb_id):
+                if arr_client.series_exists_by_tvdb(tvdb_id):
                     skipped += 1
                     continue
 
                 # Look up series
-                series_data = arr_client.lookup_series(tvdb_id)
+                series_data = arr_client.lookup_series_by_tvdb(tvdb_id)
                 if not series_data:
                     logger.debug(f"Could not find series for TVDB ID: {tvdb_id}")
                     failed += 1

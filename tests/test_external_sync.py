@@ -597,8 +597,8 @@ def _mock_sonarr_client():
     client.get_root_folder_path.side_effect = lambda path: path
     client.get_root_folders.return_value = []
     client.get_or_create_tag.side_effect = lambda name: f"tag-{name}"
-    client.series_exists.return_value = False
-    client.lookup_series.side_effect = lambda tvdb_id: {"title": f"Show {tvdb_id}"}
+    client.series_exists_by_tvdb.return_value = False
+    client.lookup_series_by_tvdb.side_effect = lambda tvdb_id: {"title": f"Show {tvdb_id}"}
     client.add_series.return_value = {}
     return client
 
@@ -780,12 +780,12 @@ class TestExportToSonarrPerLibraryRouting:
         per-user loop's equivalent, tested separately above)."""
         mock_create.return_value = _mock_sonarr_client()
         client = _mock_sonarr_client()
-        client.series_exists.side_effect = lambda tvdb_id: tvdb_id == 1
+        client.series_exists_by_tvdb.side_effect = lambda tvdb_id: tvdb_id == 1
 
         def lookup(tvdb_id):
             return None if tvdb_id == 2 else {"title": f"Show {tvdb_id}"}
 
-        client.lookup_series.side_effect = lookup
+        client.lookup_series_by_tvdb.side_effect = lookup
 
         def add_series(**kwargs):
             if kwargs["tvdb_id"] == 3:
@@ -1787,12 +1787,12 @@ class TestExportToSonarrNonCombinedMode:
         mock_create.return_value = _mock_sonarr_client()
         client = _mock_sonarr_client()
         # show 1 already exists (skipped), show 2 lookup fails, show 3 add raises, show 4 succeeds
-        client.series_exists.side_effect = lambda tvdb_id: tvdb_id == 1
+        client.series_exists_by_tvdb.side_effect = lambda tvdb_id: tvdb_id == 1
 
         def lookup(tvdb_id):
             return None if tvdb_id == 2 else {"title": f"Show {tvdb_id}"}
 
-        client.lookup_series.side_effect = lookup
+        client.lookup_series_by_tvdb.side_effect = lookup
 
         def add_series(**kwargs):
             if kwargs["tvdb_id"] == 3:

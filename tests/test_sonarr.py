@@ -368,3 +368,33 @@ class TestCreateSonarrClient:
         assert isinstance(result, SonarrClient)
         assert result.url == "http://localhost:8989"
         assert result.api_key == "real_api_key"
+
+
+class TestSonarrClientTvdbLookups:
+    """#393: the export identifies shows by TVDB ID, so existence checks and
+    lookups must use tvdbId / the tvdb: lookup term (the IMDb-keyed methods
+    never matched a TVDB ID)."""
+
+    @patch.object(SonarrClient, "get_series")
+    def test_exists_by_tvdb(self, mock_get_series):
+        mock_get_series.return_value = [{"id": 1, "tvdbId": 371980, "imdbId": "tt11280740"}, {"id": 2}]
+
+        client = SonarrClient("http://localhost:8989", "key")
+
+        assert client.series_exists_by_tvdb(371980) is True
+        assert client.series_exists_by_tvdb(999) is False
+
+    @patch.object(SonarrClient, "_make_request")
+    def test_lookup_by_tvdb_uses_tvdb_term(self, mock_request):
+        mock_request.return_value = [{"title": "Severance", "tvdbId": 371980}]
+
+        result = SonarrClient("http://localhost:8989", "key").lookup_series_by_tvdb(371980)
+
+        assert result["title"] == "Severance"
+        mock_request.assert_called_once_with("GET", "series/lookup", params={"term": "tvdb:371980"})
+
+    @patch.object(SonarrClient, "_make_request")
+    def test_lookup_by_tvdb_not_found(self, mock_request):
+        mock_request.return_value = []
+
+        assert SonarrClient("http://localhost:8989", "key").lookup_series_by_tvdb(1) is None

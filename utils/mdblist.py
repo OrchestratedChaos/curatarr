@@ -250,7 +250,8 @@ class MDBListClient(BaseAPIClient):
         movies = []
         shows = []
         for item in items:
-            ids = item.get("ids") if isinstance(item.get("ids"), dict) else {}
+            raw_ids = item.get("ids")
+            ids: Dict = raw_ids if isinstance(raw_ids, dict) else {}
             if item.get("imdb_id"):
                 ref = {"imdb": item["imdb_id"]}
             elif ids.get("tmdb"):
