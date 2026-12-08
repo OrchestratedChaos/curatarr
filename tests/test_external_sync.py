@@ -597,8 +597,8 @@ def _mock_sonarr_client():
     client.get_root_folder_path.side_effect = lambda path: path
     client.get_root_folders.return_value = []
     client.get_or_create_tag.side_effect = lambda name: f"tag-{name}"
-    client.series_exists.return_value = False
-    client.lookup_series.side_effect = lambda tvdb_id: {"title": f"Show {tvdb_id}"}
+    client.series_exists_by_tvdb.return_value = False
+    client.lookup_series_by_tvdb.side_effect = lambda tvdb_id: {"title": f"Show {tvdb_id}"}
     client.add_series.return_value = {}
     return client
 
@@ -780,12 +780,12 @@ class TestExportToSonarrPerLibraryRouting:
         per-user loop's equivalent, tested separately above)."""
         mock_create.return_value = _mock_sonarr_client()
         client = _mock_sonarr_client()
-        client.series_exists.side_effect = lambda tvdb_id: tvdb_id == 1
+        client.series_exists_by_tvdb.side_effect = lambda tvdb_id: tvdb_id == 1
 
         def lookup(tvdb_id):
             return None if tvdb_id == 2 else {"title": f"Show {tvdb_id}"}
 
-        client.lookup_series.side_effect = lookup
+        client.lookup_series_by_tvdb.side_effect = lookup
 
         def add_series(**kwargs):
             if kwargs["tvdb_id"] == 3:
@@ -970,6 +970,67 @@ class TestExportToMdblist:
         export_to_mdblist(config, [], "api_key")
 
         mock_create.assert_called_once()
+
+    @patch("utils.api_client.requests.request")
+    def test_combined_export_with_replace_existing_on_a_new_list(self, mock_request, capsys):
+        """#394 end to end: a just-created list is cleared (GET returns the
+        real dict shape) before the items are added; the export must not
+        crash and must report the real added count."""
+        posts = []
+
+        def fake_request(method, url, json=None, params=None, **kwargs):
+            response = Mock()
+            response.headers = {}
+            response.iter_content = Mock(return_value=[])
+            response.status_code = 200
+            if url.endswith("/lists/user"):
+                body = []
+            elif url.endswith("/lists/user/add"):
+                body = {"id": 9, "slug": "curatarr-movies", "url": "https://mdblist.com/x"}
+            elif method == "GET" and url.endswith("/lists/9/items"):
+                body = {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                    "pagination": {"offset": 0, "limit": 1000, "total": 0, "has_more": False},
+                }
+            else:
+                posts.append((url, json))
+                body = {
+                    "added": {"movies": 2, "shows": 0},
+                    "existing": {"movies": 0, "shows": 0},
+                    "not_found": {"movies": 0, "shows": 0},
+                }
+            response.json.return_value = body
+            return response
+
+        mock_request.side_effect = fake_request
+        config = {
+            "mdblist": {
+                "enabled": True,
+                "auto_sync": True,
+                "api_key": "real-key",
+                "user_mode": "combined",
+                "replace_existing": True,
+            }
+        }
+        users = [
+            {
+                "username": "jason",
+                "display_name": "Jason",
+                "movies_categorized": {"acquire": [{"tmdb_id": 603}, {"tmdb_id": 11}]},
+                "shows_categorized": {},
+            }
+        ]
+
+        export_to_mdblist(config, users, "tmdb-key")
+
+        assert [(u.rsplit("/lists/", 1)[1], body) for u, body in posts] == [
+            ("9/items/add", {"movies": [{"tmdb": 603}, {"tmdb": 11}]})
+        ]
+        out = capsys.readouterr().out
+        assert "Combined: 2 movies -> MDBList" in out
 
 
 class TestExportToSimkl:
@@ -1726,12 +1787,12 @@ class TestExportToSonarrNonCombinedMode:
         mock_create.return_value = _mock_sonarr_client()
         client = _mock_sonarr_client()
         # show 1 already exists (skipped), show 2 lookup fails, show 3 add raises, show 4 succeeds
-        client.series_exists.side_effect = lambda tvdb_id: tvdb_id == 1
+        client.series_exists_by_tvdb.side_effect = lambda tvdb_id: tvdb_id == 1
 
         def lookup(tvdb_id):
             return None if tvdb_id == 2 else {"title": f"Show {tvdb_id}"}
 
-        client.lookup_series.side_effect = lookup
+        client.lookup_series_by_tvdb.side_effect = lookup
 
         def add_series(**kwargs):
             if kwargs["tvdb_id"] == 3:
@@ -2524,3 +2585,208 @@ class TestSyncWatchHistoryToTrakt:
         with open(cache_file) as f:
             data = json.load(f)
         assert data["movies"] == [100]
+
+
+def _tmdb_external_ids(mapping):
+    """Fake requests.get for TMDB /3/tv/{id}/external_ids: mapping is
+    tmdb_id -> response body (or None for a 404)."""
+    calls = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append(url)
+        tmdb_id = int(url.split("/tv/")[1].split("/")[0])
+        body = mapping.get(tmdb_id)
+        response = Mock()
+        response.status_code = 200 if body is not None else 404
+        response.json.return_value = body or {}
+        return response
+
+    fake_get.calls = calls
+    return fake_get
+
+
+def _tv_config(tmp_path, **sonarr_overrides):
+    sonarr = {
+        "enabled": True,
+        "auto_sync": True,
+        "user_mode": "combined",
+        "url": "http://sonarr:8989",
+        "api_key": "key",
+        "root_folder": "/tv",
+        "quality_profile": "HD-1080p",
+        "tag": "Curatarr",
+    }
+    sonarr.update(sonarr_overrides)
+    return {"sonarr": sonarr, "cache_dir": str(tmp_path)}
+
+
+def _users_with_shows(shows):
+    return [
+        {
+            "username": "jason",
+            "display_name": "Jason",
+            "shows_categorized": {"acquire": shows, "user_services": {}, "other_services": {}},
+        }
+    ]
+
+
+class TestSonarrExportResolvesTvdbIds:
+    """#393: show recs only carry tmdb_id (the keys in a real
+    cache/external_recs_<user>_shows.json), so export must resolve the TVDB
+    ID from TMDB and hand Sonarr the right id, monitor option and search flag."""
+
+    # A rec exactly as the cache holds it: no tvdb_id
+    REC = {
+        "added_date": "2026-11-01",
+        "original_language": "en",
+        "rating": 8.1,
+        "score": 0.7,
+        "title": "Severance",
+        "tmdb_id": 95396,
+        "vote_count": 2000,
+        "year": 2022,
+    }
+
+    @patch("recommenders.external_sync.requests.get")
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_rec_without_tvdb_id_is_added_with_resolved_id_option_and_search(
+        self, mock_create, mock_create_from, mock_get, tmp_path
+    ):
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        mock_get.side_effect = _tmdb_external_ids({95396: {"imdb_id": "tt11280740", "tvdb_id": 371980}})
+        config = _tv_config(tmp_path, monitor=True, monitor_option="future", search_missing=True)
+
+        export_to_sonarr(config, _users_with_shows([dict(self.REC)]), "tmdb-key")
+
+        client.add_series.assert_called_once()
+        kwargs = client.add_series.call_args[1]
+        assert kwargs["tvdb_id"] == 371980
+        assert kwargs["monitor_option"] == "future"
+        assert kwargs["monitored"] is True
+        assert kwargs["search_for_missing"] is True
+        # TMDB was asked the TV external_ids endpoint for this show
+        assert "/3/tv/95396/external_ids" in mock_get.call_args[0][0]
+
+    @patch("recommenders.external_sync.requests.get")
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_per_user_mode_also_resolves(self, mock_create, mock_create_from, mock_get, tmp_path):
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        mock_get.side_effect = _tmdb_external_ids({95396: {"tvdb_id": 371980}})
+        config = _tv_config(tmp_path, user_mode="per_user", monitor=True, search_for_series=True)
+
+        export_to_sonarr(config, _users_with_shows([dict(self.REC)]), "tmdb-key")
+
+        kwargs = client.add_series.call_args[1]
+        assert kwargs["tvdb_id"] == 371980
+        assert kwargs["monitor_option"] == "all"
+        assert kwargs["search_for_missing"] is True
+
+    @patch("recommenders.external_sync.requests.get")
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_monitor_true_without_option_defaults_to_all(self, mock_create, mock_create_from, mock_get, tmp_path):
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        config = _tv_config(tmp_path, monitor=True)
+
+        export_to_sonarr(config, _users_with_shows([{"title": "X", "tvdb_id": 5}]), "tmdb-key")
+
+        assert client.add_series.call_args[1]["monitor_option"] == "all"
+        mock_get.assert_not_called()  # a rec that already has tvdb_id needs no lookup
+
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_monitor_true_with_stored_none_sends_all(self, mock_create, mock_create_from, tmp_path):
+        """Pre-2.23.0 Connections pages saved monitor_option: none by default."""
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        config = _tv_config(tmp_path, monitor=True, monitor_option="none")
+
+        export_to_sonarr(config, _users_with_shows([{"title": "X", "tvdb_id": 5}]), "tmdb-key")
+
+        kwargs = client.add_series.call_args[1]
+        assert kwargs["monitored"] is True
+        assert kwargs["monitor_option"] == "all"
+
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_monitor_true_keeps_an_explicit_option(self, mock_create, mock_create_from, tmp_path):
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        config = _tv_config(tmp_path, monitor=True, monitor_option="future")
+
+        export_to_sonarr(config, _users_with_shows([{"title": "X", "tvdb_id": 5}]), "tmdb-key")
+
+        assert client.add_series.call_args[1]["monitor_option"] == "future"
+
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_monitor_false_sends_none(self, mock_create, mock_create_from, tmp_path):
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        config = _tv_config(tmp_path, monitor=False, monitor_option="all")
+
+        export_to_sonarr(config, _users_with_shows([{"title": "X", "tvdb_id": 5}]), "tmdb-key")
+
+        kwargs = client.add_series.call_args[1]
+        assert kwargs["monitored"] is False
+        assert kwargs["monitor_option"] == "none"
+
+    @patch("recommenders.external_sync.requests.get")
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_unresolvable_show_is_skipped_not_fatal(self, mock_create, mock_create_from, mock_get, tmp_path):
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+
+        # 1: TMDB 404, 2: tvdb_id null, 3: network error, 4: resolves
+        def fake_get(url, params=None, timeout=None):
+            if "/tv/3/" in url:
+                raise requests.ConnectionError("boom")
+            return _tmdb_external_ids({2: {"tvdb_id": None}, 4: {"tvdb_id": 444}})(url, params, timeout)
+
+        mock_get.side_effect = fake_get
+        shows = [{"title": f"S{i}", "tmdb_id": i} for i in (1, 2, 3, 4)] + [{"title": "NoIds"}]
+
+        export_to_sonarr(_tv_config(tmp_path, monitor=True), _users_with_shows(shows), "tmdb-key")
+
+        assert [c[1]["tvdb_id"] for c in client.add_series.call_args_list] == [444]
+
+    @patch("recommenders.external_sync.requests.get")
+    @patch("recommenders.external_sync.create_sonarr_client_from")
+    @patch("recommenders.external_sync.create_sonarr_client")
+    def test_resolved_ids_are_cached_for_the_next_run(self, mock_create, mock_create_from, mock_get, tmp_path):
+        client = _mock_sonarr_client()
+        mock_create.return_value = client
+        mock_create_from.return_value = client
+        fake = _tmdb_external_ids({95396: {"tvdb_id": 371980}})
+        mock_get.side_effect = fake
+        config = _tv_config(tmp_path, monitor=True)
+
+        export_to_sonarr(config, _users_with_shows([dict(self.REC)]), "tmdb-key")
+        export_to_sonarr(config, _users_with_shows([dict(self.REC)]), "tmdb-key")
+
+        assert len(fake.calls) == 1
+        with open(os.path.join(str(tmp_path), "tvdb_id_map.json")) as f:
+            assert json.load(f)["tvdb_ids"] == {"95396": 371980}
+        assert [c[1]["tvdb_id"] for c in client.add_series.call_args_list] == [371980, 371980]
+
+    @patch("recommenders.external_sync.requests.get")
+    def test_misses_are_not_persisted(self, mock_get, tmp_path):
+        from recommenders.external_sync import resolve_show_tvdb_ids
+
+        mock_get.side_effect = _tmdb_external_ids({})
+
+        assert resolve_show_tvdb_ids([{"title": "X", "tmdb_id": 9}], "k", str(tmp_path)) == []
+        assert not os.path.exists(os.path.join(str(tmp_path), "tvdb_id_map.json"))

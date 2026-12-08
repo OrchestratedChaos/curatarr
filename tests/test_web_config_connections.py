@@ -80,6 +80,32 @@ class TestGet:
         assert b"not-a-real-token" not in resp.data
         assert b"configured" in resp.data
 
+    @staticmethod
+    def _sonarr_page(c, root, sonarr):
+        with open(module_path(root, "sonarr"), "w", encoding="utf-8") as f:
+            yaml.safe_dump(sonarr, f)
+        resp = c.get("/config/connections")
+        assert resp.status_code == 200
+        return resp.data
+
+    def test_monitored_sonarr_with_stored_none_shows_all(self, client):
+        """Pre-2.23.0 pages saved monitor_option: none by default; the export
+        sends "all" for it, so the page must show what will be sent."""
+        c, app, root = client
+        data = self._sonarr_page(c, root, {"monitor": True, "monitor_option": "none"})
+        assert b'<option value="all" selected>' in data
+        assert b'<option value="none" selected>' not in data
+
+    def test_unmonitored_sonarr_keeps_none(self, client):
+        c, app, root = client
+        data = self._sonarr_page(c, root, {"monitor": False, "monitor_option": "none"})
+        assert b'<option value="none" selected>' in data
+
+    def test_monitored_sonarr_keeps_an_explicit_option(self, client):
+        c, app, root = client
+        data = self._sonarr_page(c, root, {"monitor": True, "monitor_option": "future"})
+        assert b'<option value="future" selected>' in data
+
 
 class TestEnvVarSecretStatus:
     """#289: an integration configured ONLY via its environment-variable

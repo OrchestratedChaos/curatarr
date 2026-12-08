@@ -52,10 +52,12 @@ from utils import (
     get_effective_arr_config,
     get_libraries_for_media_type,
     get_project_root,
+    load_json_cache,
     log_error,
     log_warning,
     print_status,
     record_integration_status,
+    save_json_cache,
 )
 
 logger = logging.getLogger("curatarr")
@@ -133,6 +135,101 @@ def get_imdb_id(tmdb_api_key: str, tmdb_id: int, media_type: str = "movie") -> O
     except (requests.RequestException, KeyError) as e:
         logger.debug(f"Error fetching IMDB ID for TMDB {tmdb_id}: {e}")
     return None
+
+
+def get_tvdb_id(tmdb_api_key: str, tmdb_id: int) -> Optional[int]:
+    """Fetch the TVDB ID for a TMDB show from TMDB's external IDs endpoint.
+
+    Returns None when TMDB has no TVDB mapping or the request fails.
+    """
+    try:
+        url = f"https://api.themoviedb.org/3/tv/{tmdb_id}/external_ids"
+        response = requests.get(url, params={"api_key": tmdb_api_key}, timeout=10)
+        if response.status_code == 200:
+            tvdb_id = response.json().get("tvdb_id")
+            if tvdb_id:
+                return int(tvdb_id)
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as e:
+        logger.debug(f"Error fetching TVDB ID for TMDB {tmdb_id}: {e}")
+    return None
+
+
+TVDB_ID_CACHE_NAME = "tvdb_id_map.json"
+
+
+def resolve_show_tvdb_ids(shows: List[Dict], tmdb_api_key: str, cache_dir: str) -> List[int]:
+    """Return the deduplicated TVDB IDs for a list of show recommendations.
+
+    Show recs are built with a TMDB ID only, so the TVDB ID Sonarr needs is
+    resolved here at export time (which also covers recs already sitting in
+    users' caches). A rec that already carries tvdb_id uses it as is.
+    Successful TMDB lookups are kept in cache/tvdb_id_map.json so later runs
+    don't ask TMDB again; misses are not persisted (TVDB may add the
+    mapping later). A show whose TVDB ID can't be resolved is skipped with a
+    log line.
+    """
+    cache_path = os.path.join(cache_dir, TVDB_ID_CACHE_NAME)
+    cached = (load_json_cache(cache_path) or {}).get("tvdb_ids", {})
+    if not isinstance(cached, dict):
+        cached = {}
+    missed: Set[str] = set()
+    new_lookups = False
+    tvdb_ids: List[int] = []
+
+    for show in shows:
+        tvdb_id = show.get("tvdb_id")
+        if not tvdb_id:
+            tmdb_id = show.get("tmdb_id")
+            title = show.get("title", "unknown")
+            if not tmdb_id:
+                log_warning(f"Sonarr export: skipping '{title}' - no TMDB or TVDB ID")
+                continue
+            key = str(tmdb_id)
+            tvdb_id = cached.get(key)
+            if not tvdb_id and key not in missed:
+                tvdb_id = get_tvdb_id(tmdb_api_key, tmdb_id)
+                if tvdb_id:
+                    cached[key] = tvdb_id
+                    new_lookups = True
+                else:
+                    missed.add(key)
+            if not tvdb_id:
+                log_warning(f"Sonarr export: skipping '{title}' - could not resolve its TVDB ID (TMDB {tmdb_id})")
+                continue
+        tvdb_ids.append(int(tvdb_id))
+
+    if new_lookups:
+        save_json_cache(cache_path, {"tvdb_ids": cached})
+    return list(dict.fromkeys(tvdb_ids))
+
+
+def resolve_monitor_option(monitored: bool, monitor_option: Optional[str]) -> str:
+    """Sonarr addOptions.monitor value for a new series.
+
+    Sonarr reads "none" as "unmonitor the series and every episode", so a
+    monitored library never sends it: an unset option, or a stored "none",
+    means "all". Before 2.23.0 the Connections page saved "none" as its
+    default on every save, so most existing configs carry it without anyone
+    having chosen it. A series the user chose not to monitor gets "none"
+    whatever the option says.
+    """
+    if not monitored:
+        return "none"
+    if not monitor_option or monitor_option == "none":
+        return "all"
+    return monitor_option
+
+
+def _mdblist_added(result: Any, media: str) -> int:
+    """Count added for one media type from an MDBList add response.
+
+    The API reports {"added": {"movies": n, "shows": n}, ...}; an older plain
+    number is still accepted.
+    """
+    added = result.get("added", 0) if isinstance(result, dict) else 0
+    if isinstance(added, dict):
+        return int(added.get(media) or 0)
+    return int(added or 0)
 
 
 def _sync_items_in_batches(items: List[str], trakt_client: Any, media_type: str, result_key: str) -> int:
@@ -554,6 +651,7 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
         tag_name = eff.get("tag") or "Curatarr"
         monitored = eff.get("monitor", False)
         search_for_series = eff.get("search", False)
+        monitor_option = resolve_monitor_option(monitored, eff.get("monitor_option"))
         series_type = eff.get("series_type") or "standard"
 
         # Get quality profile ID
@@ -575,15 +673,12 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
 
         # Collect all shows to add (handle combined mode)
         if user_mode == "combined":
-            all_show_tvdb_ids = []
+            all_shows = []
             for user_data in group_users:
-                # Collect TVDB IDs (flatten nested structure)
-                for show in flatten_categorized(user_data["shows_categorized"]):
-                    tvdb_id = show.get("tvdb_id")
-                    if tvdb_id:
-                        all_show_tvdb_ids.append(tvdb_id)
-            # Deduplicate
-            all_show_tvdb_ids = list(dict.fromkeys(all_show_tvdb_ids))
+                # Flatten nested structure
+                all_shows.extend(flatten_categorized(user_data["shows_categorized"]))
+            # TVDB IDs are resolved from TMDB here (deduplicated)
+            all_show_tvdb_ids = resolve_show_tvdb_ids(all_shows, tmdb_api_key, _cache_dir(config))
 
             if not all_show_tvdb_ids:
                 print_status("  No show recommendations to add", "info")
@@ -599,12 +694,12 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
             failed = 0
 
             for tvdb_id in all_show_tvdb_ids:
-                if arr_client.series_exists(tvdb_id):
+                if arr_client.series_exists_by_tvdb(tvdb_id):
                     skipped += 1
                     continue
 
                 # Look up series
-                series_data = arr_client.lookup_series(tvdb_id)
+                series_data = arr_client.lookup_series_by_tvdb(tvdb_id)
                 if not series_data:
                     logger.debug(f"Could not find series for TVDB ID: {tvdb_id}")
                     failed += 1
@@ -617,6 +712,7 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
                         root_folder_path=valid_root,
                         quality_profile_id=quality_profile_id,
                         monitored=monitored,
+                        monitor_option=monitor_option,
                         season_folder=season_folder,
                         series_type=series_type,
                         tag_ids=[tag_id],
@@ -637,13 +733,9 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
             shows_categorized = user_data["shows_categorized"]
 
             # Collect TVDB IDs for shows (flatten nested structure)
-            show_tvdb_ids = []
-            for show in flatten_categorized(shows_categorized):
-                tvdb_id = show.get("tvdb_id")
-                if tvdb_id:
-                    show_tvdb_ids.append(tvdb_id)
-            # Deduplicate
-            show_tvdb_ids = list(dict.fromkeys(show_tvdb_ids))
+            show_tvdb_ids = resolve_show_tvdb_ids(
+                flatten_categorized(shows_categorized), tmdb_api_key, _cache_dir(config)
+            )
 
             if not show_tvdb_ids:
                 print_status(f"  {display_name}: No show recommendations to add", "info")
@@ -660,12 +752,12 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
             failed = 0
 
             for tvdb_id in show_tvdb_ids:
-                if arr_client.series_exists(tvdb_id):
+                if arr_client.series_exists_by_tvdb(tvdb_id):
                     skipped += 1
                     continue
 
                 # Look up series
-                series_data = arr_client.lookup_series(tvdb_id)
+                series_data = arr_client.lookup_series_by_tvdb(tvdb_id)
                 if not series_data:
                     logger.debug(f"Could not find series for TVDB ID: {tvdb_id}")
                     failed += 1
@@ -678,6 +770,7 @@ def export_to_sonarr(config: Dict, all_users_data: List[Dict], tmdb_api_key: str
                         root_folder_path=valid_root,
                         quality_profile_id=quality_profile_id,
                         monitored=monitored,
+                        monitor_option=monitor_option,
                         season_folder=season_folder,
                         series_type=series_type,
                         tag_ids=[tag_id],
@@ -1007,7 +1100,7 @@ def export_to_mdblist(config: Dict, all_users_data: List[Dict], tmdb_api_key: st
                 if replace_existing:
                     mdblist_client.clear_list(movie_list["id"])
                 result = mdblist_client.add_items(movie_list["id"], movies=all_movie_tmdb_ids)
-                print_status(f"  Combined: {result.get('added', 0)} movies -> MDBList", "success")
+                print_status(f"  Combined: {_mdblist_added(result, 'movies')} movies -> MDBList", "success")
 
             if all_show_tmdb_ids:
                 show_list_name = f"{list_prefix} - TV"
@@ -1015,7 +1108,7 @@ def export_to_mdblist(config: Dict, all_users_data: List[Dict], tmdb_api_key: st
                 if replace_existing:
                     mdblist_client.clear_list(show_list["id"])
                 result = mdblist_client.add_items(show_list["id"], shows=all_show_tmdb_ids)
-                print_status(f"  Combined: {result.get('added', 0)} shows -> MDBList", "success")
+                print_status(f"  Combined: {_mdblist_added(result, 'shows')} shows -> MDBList", "success")
 
         except MDBListAPIError as e:
             log_error(f"Failed to export combined list to MDBList: {e}")
@@ -1037,7 +1130,7 @@ def export_to_mdblist(config: Dict, all_users_data: List[Dict], tmdb_api_key: st
                 if replace_existing:
                     mdblist_client.clear_list(movie_list["id"])
                 result = mdblist_client.add_items(movie_list["id"], movies=movie_tmdb_ids)
-                print_status(f"  {display_name}: {result.get('added', 0)} movies -> MDBList", "success")
+                print_status(f"  {display_name}: {_mdblist_added(result, 'movies')} movies -> MDBList", "success")
 
             if show_tmdb_ids:
                 show_list_name = f"{list_prefix} - {display_name} - TV"
@@ -1045,7 +1138,7 @@ def export_to_mdblist(config: Dict, all_users_data: List[Dict], tmdb_api_key: st
                 if replace_existing:
                     mdblist_client.clear_list(show_list["id"])
                 result = mdblist_client.add_items(show_list["id"], shows=show_tmdb_ids)
-                print_status(f"  {display_name}: {result.get('added', 0)} shows -> MDBList", "success")
+                print_status(f"  {display_name}: {_mdblist_added(result, 'shows')} shows -> MDBList", "success")
 
         except MDBListAPIError as e:
             log_error(f"Failed to export {display_name} to MDBList: {e}")

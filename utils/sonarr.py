@@ -20,7 +20,7 @@ Handles adding TV show recommendations to Sonarr.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from .api_client import BaseAPIClient
 
@@ -61,6 +61,7 @@ class SonarrClient(BaseAPIClient):
         self.url = url.rstrip("/")
         self.api_key = api_key
         self._existing_series: Optional[Dict[str, int]] = None
+        self._existing_tvdb_ids: Optional[Set[int]] = None
 
     def _get_headers(self) -> Dict[str, str]:
         """Get headers for API requests."""
@@ -138,6 +139,44 @@ class SonarrClient(BaseAPIClient):
             Series data dict if found, None otherwise
         """
         results = self._make_request("GET", "series/lookup", params={"term": f"imdb:{imdb_id}"})
+        if results and len(results) > 0:
+            return results[0]
+        return None
+
+    def get_existing_series_tvdb_ids(self) -> Set[int]:
+        """
+        Get the TVDB IDs of every series already in Sonarr.
+
+        Returns:
+            Set of tvdb_id ints
+        """
+        if self._existing_tvdb_ids is None:
+            self._existing_tvdb_ids = {int(s["tvdbId"]) for s in self.get_series() if s.get("tvdbId")}
+        return self._existing_tvdb_ids
+
+    def series_exists_by_tvdb(self, tvdb_id: int) -> bool:
+        """
+        Check if a series already exists in Sonarr, by TVDB ID.
+
+        Args:
+            tvdb_id: TVDB ID
+
+        Returns:
+            True if series exists
+        """
+        return int(tvdb_id) in self.get_existing_series_tvdb_ids()
+
+    def lookup_series_by_tvdb(self, tvdb_id: int) -> Optional[Dict]:
+        """
+        Look up a series by TVDB ID.
+
+        Args:
+            tvdb_id: TVDB ID
+
+        Returns:
+            Series data dict if found, None otherwise
+        """
+        results = self._make_request("GET", "series/lookup", params={"term": f"tvdb:{tvdb_id}"})
         if results and len(results) > 0:
             return results[0]
         return None
