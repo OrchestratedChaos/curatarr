@@ -511,3 +511,153 @@ class TestMDBListConstants:
     def test_api_base_is_https(self):
         """Test API base URL uses HTTPS."""
         assert MDBLIST_API_BASE.startswith("https://")
+
+
+def _json_response(payload, status=200):
+    """A mocked requests.Response carrying payload (see the other request
+    tests above for why headers/iter_content are spelled out)."""
+    response = Mock()
+    response.headers = {}
+    response.iter_content = Mock(return_value=[])
+    response.status_code = status
+    response.json.return_value = payload
+    return response
+
+
+class TestClearListRealResponseShape:
+    """#394: GET /lists/{id}/items returns a dict of movies/shows plus
+    pagination, not a bare list. These drive clear_list through the real
+    request path with the API's real response shape."""
+
+    @patch("utils.api_client.requests.request")
+    def test_empty_list_dict_does_not_crash(self, mock_request):
+        mock_request.return_value = _json_response(
+            {
+                "movies": [],
+                "shows": [],
+                "seasons": [],
+                "episodes": [],
+                "pagination": {"offset": 0, "limit": 1000, "total": 0, "has_more": False},
+            }
+        )
+
+        assert MDBListClient("key").clear_list(123) is True
+
+        # Nothing to remove, so only the GET went out
+        assert mock_request.call_count == 1
+
+    @patch("utils.api_client.requests.request")
+    def test_removes_movies_and_shows_from_dict(self, mock_request):
+        mock_request.side_effect = [
+            _json_response(
+                {
+                    "movies": [
+                        {"id": 603, "imdb_id": "tt0133093", "mediatype": "movie", "ids": {"tmdb": 603}},
+                        {"id": 11, "imdb_id": "tt0076759", "mediatype": "movie"},
+                    ],
+                    "shows": [{"id": 1396, "imdb_id": "tt0903747", "mediatype": "show"}],
+                    "pagination": {"offset": 0, "limit": 1000, "total": 3, "has_more": False},
+                }
+            ),
+            _json_response({"removed": {"movies": 2, "shows": 1}}),
+        ]
+
+        assert MDBListClient("key").clear_list(7) is True
+
+        assert mock_request.call_count == 2
+        remove = mock_request.call_args_list[1][1]
+        assert remove["method"] == "POST"
+        assert remove["url"].endswith("/lists/7/items/remove")
+        assert remove["json"] == {
+            "movies": [{"imdb": "tt0133093"}, {"imdb": "tt0076759"}],
+            "shows": [{"imdb": "tt0903747"}],
+        }
+
+    @patch("utils.api_client.requests.request")
+    def test_item_without_mediatype_is_classified_by_its_section(self, mock_request):
+        mock_request.side_effect = [
+            _json_response(
+                {
+                    "movies": [{"imdb_id": "tt1"}],
+                    "shows": [{"imdb_id": "tt2"}],
+                    "pagination": {"has_more": False},
+                }
+            ),
+            _json_response({}),
+        ]
+
+        MDBListClient("key").clear_list(7)
+
+        assert mock_request.call_args_list[1][1]["json"] == {
+            "movies": [{"imdb": "tt1"}],
+            "shows": [{"imdb": "tt2"}],
+        }
+
+    @patch("utils.api_client.requests.request")
+    def test_falls_back_to_tmdb_id_when_no_imdb_id(self, mock_request):
+        mock_request.side_effect = [
+            _json_response({"movies": [{"mediatype": "movie", "ids": {"tmdb": 603}}], "shows": []}),
+            _json_response({}),
+        ]
+
+        MDBListClient("key").clear_list(7)
+
+        assert mock_request.call_args_list[1][1]["json"] == {"movies": [{"tmdb": 603}]}
+
+    @patch("utils.api_client.requests.request")
+    def test_follows_has_more_across_pages(self, mock_request):
+        mock_request.side_effect = [
+            _json_response(
+                {
+                    "movies": [{"imdb_id": "tt1", "mediatype": "movie"}],
+                    "shows": [],
+                    "pagination": {"offset": 0, "limit": 1, "total": 2, "has_more": True},
+                }
+            ),
+            _json_response(
+                {
+                    "movies": [],
+                    "shows": [{"imdb_id": "tt2", "mediatype": "show"}],
+                    "pagination": {"offset": 1, "limit": 1, "total": 2, "has_more": False},
+                }
+            ),
+            _json_response({}),
+        ]
+
+        MDBListClient("key").clear_list(7)
+
+        assert mock_request.call_count == 3
+        # Second page asked for the offset after the first page's items
+        assert mock_request.call_args_list[1][1]["params"]["offset"] == 1
+        assert mock_request.call_args_list[2][1]["json"] == {
+            "movies": [{"imdb": "tt1"}],
+            "shows": [{"imdb": "tt2"}],
+        }
+
+    @patch("utils.api_client.requests.request")
+    def test_stops_when_has_more_but_page_is_empty(self, mock_request):
+        mock_request.return_value = _json_response(
+            {"movies": [], "shows": [], "pagination": {"has_more": True}}
+        )
+
+        assert MDBListClient("key").clear_list(7) is True
+        assert mock_request.call_count == 1
+
+    @patch("utils.api_client.requests.request")
+    def test_bare_list_still_accepted(self, mock_request):
+        mock_request.side_effect = [
+            _json_response(
+                [
+                    {"mediatype": "movie", "imdb_id": "tt1234567"},
+                    {"mediatype": "show", "imdb_id": "tt7654321"},
+                ]
+            ),
+            _json_response({}),
+        ]
+
+        MDBListClient("key").clear_list(7)
+
+        assert mock_request.call_args_list[1][1]["json"] == {
+            "movies": [{"imdb": "tt1234567"}],
+            "shows": [{"imdb": "tt7654321"}],
+        }

@@ -30,6 +30,11 @@ logger = logging.getLogger("curatarr")
 MDBLIST_RATE_LIMIT_DELAY = 0.1
 MDBLIST_REQUEST_TIMEOUT = 30
 
+# GET /lists/{id}/items returns at most 1,000 items per page; the page cap
+# only guards against a server that never stops saying has_more.
+MDBLIST_ITEMS_PAGE_SIZE = 1000
+MDBLIST_MAX_ITEM_PAGES = 100
+
 # API base URL
 MDBLIST_API_BASE = "https://api.mdblist.com"
 
@@ -183,6 +188,49 @@ class MDBListClient(BaseAPIClient):
 
         return self._make_request("POST", f"lists/{list_id}/items/add", data=data)
 
+    def get_list_items(self, list_id: int) -> List[Dict]:
+        """
+        Get every item currently in a list, across pages.
+
+        GET /lists/{id}/items returns a dict, {"movies": [...], "shows":
+        [...], "pagination": {"offset", "limit", "total", "has_more"}}, with
+        at most 1,000 items per page. A bare list of items (older responses)
+        is also accepted.
+
+        Args:
+            list_id: MDBList list ID
+
+        Returns:
+            Flat list of item dicts, each with a 'mediatype' of 'movie' or
+            'show' (filled in from the key it came under if the item lacks it)
+        """
+        items: List[Dict] = []
+        offset = 0
+        for _ in range(MDBLIST_MAX_ITEM_PAGES):
+            response = self._make_request(
+                "GET", f"lists/{list_id}/items", params={"offset": offset} if offset else None
+            )
+            page: List[Dict] = []
+            has_more = False
+            if isinstance(response, dict):
+                for key, default_type in (("movies", "movie"), ("shows", "show")):
+                    for item in response.get(key) or []:
+                        if isinstance(item, dict):
+                            page.append({"mediatype": default_type, **item})
+                pagination = response.get("pagination")
+                if isinstance(pagination, dict):
+                    has_more = bool(pagination.get("has_more"))
+                else:
+                    # No pagination block: assume more only after a full page
+                    has_more = len(page) >= MDBLIST_ITEMS_PAGE_SIZE
+            elif isinstance(response, list):
+                page = [item for item in response if isinstance(item, dict)]
+            items.extend(page)
+            if not page or not has_more:
+                break
+            offset += len(page)
+        return items
+
     def clear_list(self, list_id: int) -> bool:
         """
         Remove all items from a list.
@@ -193,10 +241,36 @@ class MDBListClient(BaseAPIClient):
         Returns:
             True if successful
         """
-        # Get current items first
-        items = self._make_request("GET", f"lists/{list_id}/items")
+        items = self.get_list_items(list_id)
         if not items:
             return True
+
+        # Build removal data (items are identified by IMDb ID, falling back
+        # to the TMDB ID MDBList reports under 'ids')
+        movies = []
+        shows = []
+        for item in items:
+            ids = item.get("ids") if isinstance(item.get("ids"), dict) else {}
+            if item.get("imdb_id"):
+                ref = {"imdb": item["imdb_id"]}
+            elif ids.get("tmdb"):
+                ref = {"tmdb": ids["tmdb"]}
+            else:
+                continue
+            if item.get("mediatype") == "movie":
+                movies.append(ref)
+            else:
+                shows.append(ref)
+
+        if movies or shows:
+            data = {}
+            if movies:
+                data["movies"] = movies
+            if shows:
+                data["shows"] = shows
+            self._make_request("POST", f"lists/{list_id}/items/remove", data=data)
+
+        return True
 
         # Build removal data
         movies = []
